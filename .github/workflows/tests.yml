@@ -1,0 +1,64 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  js:
+    name: JavaScript (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Build CJS bundle
+        working-directory: packages/js
+        run: node build.mjs
+      - name: Run JS tests (shared vectors)
+        working-directory: packages/js
+        run: node --test test/invoice.test.mjs
+
+  php:
+    name: PHP ${{ matrix.php }} (plain suite)
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        php: ['8.1', '8.2', '8.3']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: mbstring, json
+      - name: Lint PHP sources
+        run: |
+          php -l packages/php/src/InvoiceKit.php
+          php -l packages/php/tests/run.php
+      - name: Run PHP tests (shared vectors)
+        run: php packages/php/tests/run.php
+
+  parity:
+    name: UBL byte-parity gate (JS vs PHP)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, json
+      - name: Compare UBL SHA-256 across ports
+        run: |
+          JS_HASH=$(node --input-type=module -e "import { buildUblXml, hashInvoice } from './packages/js/src/index.js'; import { readFileSync } from 'node:fs'; const v = JSON.parse(readFileSync('./test/vectors.json', 'utf8')); console.log(hashInvoice(buildUblXml(v.invoices[v.ubl.invoice], v.ubl.opts)));")
+          PHP_HASH=$(php -r "require 'packages/php/src/InvoiceKit.php'; \$v = json_decode(file_get_contents('test/vectors.json'), true); echo Roeia\InvoiceKit\InvoiceKit::hashInvoice(Roeia\InvoiceKit\InvoiceKit::buildUblXml(\$v['invoices'][\$v['ubl']['invoice']], \$v['ubl']['opts']));")
+          echo "JS  UBL_SHA256=$JS_HASH"
+          echo "PHP UBL_SHA256=$PHP_HASH"
+          test -n "$JS_HASH" && test "$JS_HASH" = "$PHP_HASH"
